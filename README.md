@@ -23,6 +23,8 @@ From Git Bash, run the CLI with `major`, `minor`, or `patch` to increment the pr
 bash ./madiescli publish release minor
 ```
 
+After a successful publish, the script commits the `POS.csproj` version update and pushes the current branch.
+
 ## Using the app
 
 - Search by product name or scan a barcode. Press Enter to add an exact barcode match to the cart.

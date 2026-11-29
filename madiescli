@@ -85,3 +85,22 @@ else
     printf 'Publish failed; project version remains %s.\n' "$next_version" >&2
     exit "$status"
 fi
+
+if git commit --only \
+    -m "Release v$next_version" \
+    -m "Co-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>" \
+    -- POS.csproj; then
+    printf 'Committed POS.csproj for version %s.\n' "$next_version"
+else
+    status=$?
+    printf 'Publish succeeded, but committing POS.csproj failed.\n' >&2
+    exit "$status"
+fi
+
+if git push; then
+    printf 'Pushed release commit for version %s.\n' "$next_version"
+else
+    status=$?
+    printf 'Release commit exists locally, but pushing it failed.\n' >&2
+    exit "$status"
+fi
