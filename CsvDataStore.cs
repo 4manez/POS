@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.IO.Compression;
 using System.Text;
 
 namespace POS;
@@ -64,6 +65,7 @@ internal sealed class CsvDataStore
 
     private readonly string _categoriesPath;
     private readonly string _productsPath;
+    private readonly string _dataDirectory;
     private readonly string _stocksPath;
     private readonly string _printCountsPath;
     private readonly string _salesDirectory;
@@ -77,6 +79,7 @@ internal sealed class CsvDataStore
             : executableDirectoryData;
 
         Directory.CreateDirectory(dataDirectory);
+        _dataDirectory = dataDirectory;
         _categoriesPath = Path.Combine(dataDirectory, "categories.csv");
         _productsPath = Path.Combine(dataDirectory, "products.csv");
         _stocksPath = Path.Combine(dataDirectory, "stocks.csv");
@@ -98,6 +101,477 @@ internal sealed class CsvDataStore
             Name = Get(row, "name"),
             Icon = Get(row, "icon")
         }).ToList();
+
+    internal void ExportItemsData(string destinationPath)
+    {
+        string fullDestinationPath = Path.GetFullPath(destinationPath);
+        if (fullDestinationPath.Equals(Path.GetFullPath(_productsPath), StringComparison.OrdinalIgnoreCase) ||
+            fullDestinationPath.Equals(Path.GetFullPath(_categoriesPath), StringComparison.OrdinalIgnoreCase))
+        {
+            throw new InvalidDataException("The ZIP file cannot overwrite an inventory data file.");
+        }
+
+        string directory = Path.GetDirectoryName(fullDestinationPath)
+            ?? throw new InvalidDataException("The ZIP file path has no parent directory.");
+        string temporaryPath = Path.Combine(
+            directory,
+            $".{Path.GetFileName(fullDestinationPath)}.{Guid.NewGuid():N}.tmp");
+
+        try
+        {
+            using (FileStream output = new(temporaryPath, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None))
+            using (ZipArchive archive = new(output, ZipArchiveMode.Create))
+            {
+                AddFileToArchive(archive, _productsPath, "products.csv");
+                AddFileToArchive(archive, _categoriesPath, "categories.csv");
+                AddItemsResourcesToArchive(archive, fullDestinationPath, temporaryPath);
+            }
+
+            File.Move(temporaryPath, fullDestinationPath, overwrite: true);
+        }
+        finally
+        {
+            if (File.Exists(temporaryPath))
+            {
+                File.Delete(temporaryPath);
+            }
+        }
+    }
+
+    internal void ImportItemsData(string archivePath)
+    {
+        string fullArchivePath = Path.GetFullPath(archivePath);
+        if (fullArchivePath.Equals(Path.GetFullPath(_productsPath), StringComparison.OrdinalIgnoreCase) ||
+            fullArchivePath.Equals(Path.GetFullPath(_categoriesPath), StringComparison.OrdinalIgnoreCase))
+        {
+            throw new InvalidDataException("A catalog CSV file cannot be used as the import ZIP.");
+        }
+
+        string stagingDirectory = Path.Combine(
+            Path.GetTempPath(),
+            $"POS-items-import-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(stagingDirectory);
+
+        try
+        {
+            string stagedProductsPath = Path.Combine(stagingDirectory, "products.csv");
+            string stagedCategoriesPath = Path.Combine(stagingDirectory, "categories.csv");
+            string stagedItemsDirectory = Path.Combine(stagingDirectory, "res", "items");
+            ZipArchiveEntry? productsEntry = null;
+            ZipArchiveEntry? categoriesEntry = null;
+            List<(ZipArchiveEntry Entry, string RelativePath)> imageEntries = [];
+            HashSet<string> imagePaths = new(StringComparer.OrdinalIgnoreCase);
+
+            using (FileStream input = File.OpenRead(fullArchivePath))
+            using (ZipArchive archive = new(input, ZipArchiveMode.Read))
+            {
+                foreach (ZipArchiveEntry entry in archive.Entries)
+                {
+                    if (entry.FullName.Equals("products.csv", StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (productsEntry is not null)
+                        {
+                            throw new InvalidDataException("The ZIP contains duplicate products.csv entries.");
+                        }
+
+                        productsEntry = entry;
+                    }
+                    else if (entry.FullName.Equals("categories.csv", StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (categoriesEntry is not null)
+                        {
+                            throw new InvalidDataException("The ZIP contains duplicate categories.csv entries.");
+                        }
+
+                        categoriesEntry = entry;
+                    }
+                    else if (entry.FullName.StartsWith("res/items/", StringComparison.OrdinalIgnoreCase) &&
+                             !entry.FullName.EndsWith("/", StringComparison.Ordinal))
+                    {
+                        string relativePath = GetSafeItemsResourcePath(entry.FullName);
+                        if (!imagePaths.Add(relativePath))
+                        {
+                            throw new InvalidDataException($"The ZIP contains duplicate item image path '{relativePath}'.");
+                        }
+
+                        imageEntries.Add((entry, relativePath));
+                    }
+                }
+
+                if (productsEntry is null || categoriesEntry is null)
+                {
+                    throw new InvalidDataException("The ZIP must contain root-level products.csv and categories.csv files.");
+                }
+
+                CopyZipEntryToFile(productsEntry, stagedProductsPath);
+                CopyZipEntryToFile(categoriesEntry, stagedCategoriesPath);
+                foreach ((ZipArchiveEntry entry, string relativePath) in imageEntries)
+                {
+                    string stagedPath = GetPathWithinDirectory(stagedItemsDirectory, relativePath);
+                    Directory.CreateDirectory(Path.GetDirectoryName(stagedPath)!);
+                    CopyZipEntryToFile(entry, stagedPath);
+                }
+            }
+
+            ValidateImportedCatalog(stagedProductsPath, stagedCategoriesPath);
+
+            string resourceRoot = Path.Combine(
+                Path.GetDirectoryName(_dataDirectory)
+                    ?? throw new InvalidDataException("The data directory has no parent directory."),
+                "res",
+                "items");
+            List<(string SourcePath, string TargetPath)> replacements =
+            [
+                (stagedProductsPath, _productsPath),
+                (stagedCategoriesPath, _categoriesPath)
+            ];
+            HashSet<string> imageDestinations = new(StringComparer.OrdinalIgnoreCase);
+            string[] resourceRoots =
+            [
+                Path.Combine(Environment.CurrentDirectory, "res", "items"),
+                Path.Combine(AppContext.BaseDirectory, "res", "items")
+            ];
+            if (Directory.Exists(stagedItemsDirectory))
+            {
+                foreach (string stagedImage in Directory.EnumerateFiles(
+                             stagedItemsDirectory,
+                             "*",
+                             SearchOption.AllDirectories))
+                {
+                    string relativePath = Path.GetRelativePath(stagedItemsDirectory, stagedImage);
+                    bool foundExistingTarget = false;
+                    foreach (string root in resourceRoots.Distinct(StringComparer.OrdinalIgnoreCase))
+                    {
+                        string targetPath = GetPathWithinDirectory(root, relativePath);
+                        if (!File.Exists(targetPath))
+                        {
+                            continue;
+                        }
+
+                        if (targetPath.Equals(fullArchivePath, StringComparison.OrdinalIgnoreCase))
+                        {
+                            throw new InvalidDataException(
+                                "The import ZIP cannot be overwritten by one of its image entries.");
+                        }
+
+                        replacements.Add((stagedImage, targetPath));
+                        imageDestinations.Add(targetPath);
+                        foundExistingTarget = true;
+                    }
+
+                    if (!foundExistingTarget)
+                    {
+                        string targetPath = GetPathWithinDirectory(resourceRoot, relativePath);
+                        if (targetPath.Equals(fullArchivePath, StringComparison.OrdinalIgnoreCase))
+                        {
+                            throw new InvalidDataException(
+                                "The import ZIP cannot be overwritten by one of its image entries.");
+                        }
+
+                        if (imageDestinations.Add(targetPath))
+                        {
+                            replacements.Add((stagedImage, targetPath));
+                        }
+                    }
+                }
+            }
+
+            ReplaceImportedFiles(replacements);
+        }
+        finally
+        {
+            if (Directory.Exists(stagingDirectory))
+            {
+                Directory.Delete(stagingDirectory, recursive: true);
+            }
+        }
+    }
+
+    private static void AddFileToArchive(ZipArchive archive, string sourcePath, string entryName)
+    {
+        ZipArchiveEntry entry = archive.CreateEntry(entryName, CompressionLevel.Optimal);
+        using Stream source = File.OpenRead(sourcePath);
+        using Stream destination = entry.Open();
+        source.CopyTo(destination);
+    }
+
+    private static void CopyZipEntryToFile(ZipArchiveEntry entry, string destinationPath)
+    {
+        using Stream source = entry.Open();
+        using FileStream destination = new(destinationPath, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+        source.CopyTo(destination);
+    }
+
+    private static string GetSafeItemsResourcePath(string entryName)
+    {
+        const string prefix = "res/items/";
+        if (!entryName.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) ||
+            entryName.Contains('\\'))
+        {
+            throw new InvalidDataException($"The ZIP contains an invalid item image path '{entryName}'.");
+        }
+
+        string[] segments = entryName[prefix.Length..].Split('/');
+        if (segments.Length == 0 ||
+            segments.Any(segment =>
+                segment.Length == 0 ||
+                segment is "." or ".." ||
+                segment.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0))
+        {
+            throw new InvalidDataException($"The ZIP contains an invalid item image path '{entryName}'.");
+        }
+
+        return Path.Combine(segments);
+    }
+
+    private static string GetPathWithinDirectory(string rootDirectory, string relativePath)
+    {
+        string fullRoot = Path.GetFullPath(rootDirectory);
+        string fullPath = Path.GetFullPath(Path.Combine(fullRoot, relativePath));
+        string rootPrefix = fullRoot.EndsWith(Path.DirectorySeparatorChar)
+            ? fullRoot
+            : fullRoot + Path.DirectorySeparatorChar;
+        if (!fullPath.StartsWith(rootPrefix, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new InvalidDataException("An item image path resolves outside res/items.");
+        }
+
+        return fullPath;
+    }
+
+    private void ValidateImportedCatalog(string productsPath, string categoriesPath)
+    {
+        List<ProductCategory> categories = ReadImportedCategories(categoriesPath);
+        HashSet<string> categoryIds = categories
+            .Select(category => category.Id)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        HashSet<string> importedBarcodes = ReadImportedProducts(productsPath, categoryIds);
+        HashSet<string> existingBarcodes = LoadProducts()
+            .Select(product => product.Barcode)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        if (!importedBarcodes.SetEquals(existingBarcodes))
+        {
+            throw new InvalidDataException(
+                "Imported products must have the same barcode set as the existing stock records. stocks.csv is not imported or changed.");
+        }
+    }
+
+    private static List<ProductCategory> ReadImportedCategories(string path)
+    {
+        RequireCsvHeaders(path, "id", "name", "icon");
+        List<ProductCategory> categories = ReadRows(path).Select(row => NormalizeCategory(new ProductCategory
+        {
+            Id = Get(row, "id"),
+            Name = Get(row, "name"),
+            Icon = Get(row, "icon")
+        })).ToList();
+
+        if (categories.Select(category => category.Id)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .Count() != categories.Count)
+        {
+            throw new InvalidDataException("Category IDs in the imported categories.csv must be unique.");
+        }
+
+        return categories;
+    }
+
+    private static HashSet<string> ReadImportedProducts(string path, IReadOnlySet<string> categoryIds)
+    {
+        RequireCsvHeaders(path, "barcode", "name", "category_id", "price", "image_filename", "low_stock_threshold");
+        HashSet<string> barcodes = new(StringComparer.OrdinalIgnoreCase);
+        foreach (Dictionary<string, string> row in ReadRows(path))
+        {
+            string barcode = Get(row, "barcode");
+            string name = Get(row, "name");
+            string categoryId = Get(row, "category_id");
+            string priceValue = Get(row, "price");
+            string thresholdValue = Get(row, "low_stock_threshold");
+
+            if (string.IsNullOrWhiteSpace(barcode) ||
+                string.IsNullOrWhiteSpace(name) ||
+                !categoryIds.Contains(categoryId) ||
+                !decimal.TryParse(priceValue, NumberStyles.Number, CultureInfo.InvariantCulture, out decimal price) ||
+                price < 0 ||
+                (!string.IsNullOrWhiteSpace(thresholdValue) &&
+                 (!int.TryParse(thresholdValue, NumberStyles.Integer, CultureInfo.InvariantCulture, out int threshold) ||
+                  threshold < 0)))
+            {
+                throw new InvalidDataException("The imported products.csv contains an invalid product row.");
+            }
+
+            if (!barcodes.Add(barcode))
+            {
+                throw new InvalidDataException($"The imported products.csv contains duplicate barcode '{barcode}'.");
+            }
+        }
+
+        return barcodes;
+    }
+
+    private static void RequireCsvHeaders(string path, params string[] requiredHeaders)
+    {
+        using StreamReader reader = new(path, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
+        string? headerLine = reader.ReadLine();
+        if (string.IsNullOrWhiteSpace(headerLine))
+        {
+            throw new InvalidDataException($"The imported file '{Path.GetFileName(path)}' has no header row.");
+        }
+
+        List<string> headers = ParseLine(headerLine);
+        if (headers.Any(string.IsNullOrWhiteSpace) ||
+            headers.Distinct(StringComparer.OrdinalIgnoreCase).Count() != headers.Count ||
+            requiredHeaders.Any(required => !headers.Contains(required, StringComparer.OrdinalIgnoreCase)))
+        {
+            throw new InvalidDataException($"The imported file '{Path.GetFileName(path)}' has an invalid header row.");
+        }
+    }
+
+    private static void ReplaceImportedFiles(IReadOnlyCollection<(string SourcePath, string TargetPath)> files)
+    {
+        string token = Guid.NewGuid().ToString("N");
+        List<PendingImportReplacement> pending = [];
+        HashSet<string> targets = new(StringComparer.OrdinalIgnoreCase);
+        bool preserveBackups = false;
+
+        try
+        {
+            foreach ((string sourcePath, string targetPath) in files)
+            {
+                string fullTargetPath = Path.GetFullPath(targetPath);
+                if (!targets.Add(fullTargetPath))
+                {
+                    throw new InvalidDataException($"The import contains duplicate destination path '{fullTargetPath}'.");
+                }
+
+                string directory = Path.GetDirectoryName(fullTargetPath)
+                    ?? throw new InvalidDataException("An import destination has no parent directory.");
+                Directory.CreateDirectory(directory);
+                string fileName = Path.GetFileName(fullTargetPath);
+                string temporaryPath = Path.Combine(directory, $".{fileName}.{token}.import.tmp");
+                string backupPath = Path.Combine(directory, $".{fileName}.{token}.import.bak");
+                bool hadOriginal = File.Exists(fullTargetPath);
+                pending.Add(new PendingImportReplacement(
+                    fullTargetPath,
+                    temporaryPath,
+                    backupPath,
+                    hadOriginal,
+                    Committed: false));
+                File.Copy(sourcePath, temporaryPath);
+                if (hadOriginal)
+                {
+                    File.Copy(fullTargetPath, backupPath);
+                }
+            }
+
+            try
+            {
+                for (int i = 0; i < pending.Count; i++)
+                {
+                    PendingImportReplacement file = pending[i];
+                    File.Move(file.TemporaryPath, file.TargetPath, overwrite: true);
+                    pending[i] = file with { Committed = true };
+                }
+            }
+            catch (Exception importException)
+            {
+                try
+                {
+                    for (int i = pending.Count - 1; i >= 0; i--)
+                    {
+                        PendingImportReplacement file = pending[i];
+                        if (!file.Committed)
+                        {
+                            continue;
+                        }
+
+                        if (file.HadOriginal)
+                        {
+                            File.Copy(file.BackupPath, file.TargetPath, overwrite: true);
+                        }
+                        else
+                        {
+                            DeleteIfPresent(file.TargetPath);
+                        }
+                    }
+                }
+                catch (Exception rollbackException)
+                {
+                    preserveBackups = true;
+                    throw new IOException(
+                        "The import failed and rollback was incomplete. Backup files were retained beside the affected files.",
+                        new AggregateException(importException, rollbackException));
+                }
+
+                throw;
+            }
+        }
+        finally
+        {
+            foreach (PendingImportReplacement file in pending)
+            {
+                DeleteIfPresent(file.TemporaryPath);
+                if (!preserveBackups)
+                {
+                    DeleteIfPresent(file.BackupPath);
+                }
+            }
+        }
+    }
+
+    private sealed record PendingImportReplacement(
+        string TargetPath,
+        string TemporaryPath,
+        string BackupPath,
+        bool HadOriginal,
+        bool Committed);
+
+    private static void AddItemsResourcesToArchive(
+        ZipArchive archive,
+        string destinationPath,
+        string temporaryPath)
+    {
+        HashSet<string> addedEntries = new(StringComparer.OrdinalIgnoreCase);
+        HashSet<string> excludedPaths =
+        [
+            Path.GetFullPath(destinationPath),
+            Path.GetFullPath(temporaryPath)
+        ];
+        string[] resourceDirectories =
+        [
+            Path.Combine(Environment.CurrentDirectory, "res", "items"),
+            Path.Combine(AppContext.BaseDirectory, "res", "items")
+        ];
+
+        foreach (string resourceDirectory in resourceDirectories.Distinct(StringComparer.OrdinalIgnoreCase))
+        {
+            if (!Directory.Exists(resourceDirectory))
+            {
+                continue;
+            }
+
+            foreach (string sourcePath in Directory.EnumerateFiles(
+                         resourceDirectory,
+                         "*",
+                         SearchOption.AllDirectories))
+            {
+                string fullSourcePath = Path.GetFullPath(sourcePath);
+                if (excludedPaths.Contains(fullSourcePath))
+                {
+                    continue;
+                }
+
+                string relativePath = Path.GetRelativePath(resourceDirectory, fullSourcePath)
+                    .Replace(Path.DirectorySeparatorChar, '/');
+                string entryName = $"res/items/{relativePath}";
+                if (addedEntries.Add(entryName))
+                {
+                    AddFileToArchive(archive, fullSourcePath, entryName);
+                }
+            }
+        }
+    }
 
     public void AddCategory(ProductCategory category)
     {

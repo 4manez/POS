@@ -40,12 +40,33 @@ static class Program
             return;
         }
 
-        string? cashierName = CashierDialog.Prompt();
+        string? cashierName = CashierDialog.Prompt(configuration.CashierName);
         if (cashierName is null)
         {
             return;
         }
 
-        Application.Run(new Home(configuration, cashierName));
+        if (!string.Equals(configuration.CashierName, cashierName, StringComparison.Ordinal))
+        {
+            configuration = configuration with { CashierName = cashierName };
+            try
+            {
+                ApplicationConfig.Save(configPath, configuration);
+            }
+            catch (Exception exception) when (
+                exception is IOException or
+                UnauthorizedAccessException or
+                InvalidDataException)
+            {
+                MessageBox.Show(
+                    $"Unable to save the cashier name to '{configPath}'.\n\n{exception.Message}",
+                    "Cashier name unavailable",
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Error);
+                return;
+            }
+        }
+
+        Application.Run(new Home(configuration, configPath, cashierName));
     }    
 }

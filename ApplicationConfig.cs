@@ -6,7 +6,8 @@ namespace POS;
 internal sealed record ApplicationConfig(
     string AdminPassword,
     string StoreName,
-    string Branch)
+    string Branch,
+    string CashierName = "")
 {
     private const string ConfigFileName = "application_config";
 
@@ -54,7 +55,8 @@ internal sealed record ApplicationConfig(
         return new ApplicationConfig(
             ReadRequiredValue(root, "admincreds"),
             ReadRequiredValue(root, "storename"),
-            ReadRequiredValue(root, "branch"));
+            ReadRequiredValue(root, "branch"),
+            root.Element("cashier")?.Value ?? string.Empty);
     }
 
     internal static void Save(string configPath, ApplicationConfig configuration)
@@ -63,7 +65,8 @@ internal sealed record ApplicationConfig(
             new XElement("applicationconfig",
                 new XElement("admincreds", VerifyXmlText(configuration.AdminPassword)),
                 new XElement("storename", VerifyXmlText(configuration.StoreName)),
-                new XElement("branch", VerifyXmlText(configuration.Branch))));
+                new XElement("branch", VerifyXmlText(configuration.Branch)),
+                new XElement("cashier", VerifyXmlText(configuration.CashierName))));
 
         string directory = Path.GetDirectoryName(configPath)
             ?? throw new InvalidDataException("The application_config path has no parent directory.");
@@ -74,7 +77,7 @@ internal sealed record ApplicationConfig(
         try
         {
             document.Save(temporaryPath);
-            File.Move(temporaryPath, configPath);
+            File.Move(temporaryPath, configPath, overwrite: true);
         }
         finally
         {

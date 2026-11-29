@@ -1,5 +1,6 @@
 using System.Drawing;
 using System.Globalization;
+using System.Runtime.InteropServices;
 
 namespace POS;
 
@@ -34,6 +35,8 @@ internal partial class InventoryForm : Form
         _editProductButton.Click += (_, _) => EditSelectedProduct();
         _deleteProductButton.Click += (_, _) => DeleteSelectedProduct();
         _manageCategoriesButton.Click += (_, _) => ManageCategories();
+        _exportItemsButton.Click += (_, _) => ExportItemsData();
+        _importItemsButton.Click += (_, _) => ImportItemsData();
         _saveThresholdButton.Click += (_, _) => SaveSelectedThreshold();
 
         RefreshInventory();
@@ -240,6 +243,119 @@ internal partial class InventoryForm : Form
         _statusLabel.ForeColor = Color.FromArgb(220, 238, 226);
     }
 
+    private void ExportItemsData()
+    {
+        if (!AuthenticateAdmin())
+        {
+            return;
+        }
+
+        string exportDate = DateTime.Now.ToString("yyyyMMdd", CultureInfo.InvariantCulture);
+        using SaveFileDialog dialog = new()
+        {
+            AddExtension = true,
+            DefaultExt = "zip",
+            FileName = $"data_items_extract_{exportDate}.zip",
+            Filter = "ZIP archive (*.zip)|*.zip",
+            OverwritePrompt = true,
+            Title = "Export item data"
+        };
+        if (dialog.ShowDialog(this) != DialogResult.OK)
+        {
+            return;
+        }
+
+        try
+        {
+            _store.ExportItemsData(dialog.FileName);
+        }
+        catch (Exception exception) when (
+            exception is IOException or
+            UnauthorizedAccessException or
+            InvalidDataException)
+        {
+            MessageBox.Show(
+                this,
+                $"Unable to export item data.\n\n{exception.Message}",
+                "Export failed",
+                MessageBoxButtons.OK,
+                MessageBoxIcon.Error);
+            return;
+        }
+
+        _statusLabel.Text = $"Exported item data to {Path.GetFileName(dialog.FileName)}.";
+        MessageBox.Show(
+            this,
+            $"The item data ZIP was saved to:\n{dialog.FileName}",
+            "Export complete",
+            MessageBoxButtons.OK,
+            MessageBoxIcon.Information);
+    }
+
+    private void ImportItemsData()
+    {
+        if (!AuthenticateAdmin())
+        {
+            return;
+        }
+
+        using OpenFileDialog dialog = new()
+        {
+            CheckFileExists = true,
+            Filter = "ZIP archive (*.zip)|*.zip",
+            Title = "Import item data"
+        };
+        if (dialog.ShowDialog(this) != DialogResult.OK)
+        {
+            return;
+        }
+
+        DialogResult confirmation = MessageBox.Show(
+            this,
+            "This replaces products.csv and categories.csv, and overwrites matching files under res/items.\n\n" +
+            "stocks.csv will not be imported or changed. The imported product barcodes must exactly match the " +
+            "existing stock records.\n\nContinue?",
+            "Confirm item import",
+            MessageBoxButtons.YesNo,
+            MessageBoxIcon.Warning);
+        if (confirmation != DialogResult.Yes)
+        {
+            return;
+        }
+
+        try
+        {
+            _store.ImportItemsData(dialog.FileName);
+        }
+        catch (Exception exception) when (
+            exception is IOException or
+            UnauthorizedAccessException or
+            InvalidDataException)
+        {
+            MessageBox.Show(
+                this,
+                $"Unable to import item data.\n\n{exception.Message}",
+                "Import failed",
+                MessageBoxButtons.OK,
+                MessageBoxIcon.Error);
+            return;
+        }
+
+        _categoryNames = _store.LoadCategories().ToDictionary(
+            category => category.Id,
+            category => category.Name,
+            StringComparer.OrdinalIgnoreCase);
+        _products = _store.LoadProducts();
+        RefreshInventory();
+        _statusLabel.Text = $"Imported item data from {Path.GetFileName(dialog.FileName)}.";
+        MessageBox.Show(
+            this,
+            $"Item data was imported from:\n{dialog.FileName}",
+            "Import complete",
+            MessageBoxButtons.OK,
+            MessageBoxIcon.Information);
+    }
+
     private void SaveSelectedThreshold()
     {
         Product? product = GetSelectedProduct();
@@ -392,7 +508,7 @@ internal partial class InventoryForm : Form
             Text = adding ? "Add New Item" : "Edit Item",
             FormBorderStyle = FormBorderStyle.FixedDialog,
             StartPosition = FormStartPosition.CenterParent,
-            ClientSize = adding ? new Size(480, 386) : new Size(480, 311),
+            ClientSize = adding ? new Size(480, 440) : new Size(480, 365),
             MaximizeBox = false,
             MinimizeBox = false,
             ShowInTaskbar = false
@@ -403,12 +519,14 @@ internal partial class InventoryForm : Form
             ColumnCount = 2,
             Dock = DockStyle.Fill,
             Padding = new Padding(16),
-            RowCount = adding ? 9 : 7
+            RowCount = adding ? 10 : 8
         };
         layout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 140F));
         layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
         int fieldCount = adding ? 7 : 5;
-        for (int i = 0; i < fieldCount; i++)
+        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 36F));
+        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 56F));
+        for (int i = 1; i < fieldCount; i++)
         {
             layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 36F));
         }
@@ -417,6 +535,48 @@ internal partial class InventoryForm : Form
         layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
 
         TextBox barcodeInput = new() { Dock = DockStyle.Fill };
+        PictureBox barcodePicture = new()
+        {
+            BackColor = Color.White,
+            BorderStyle = BorderStyle.FixedSingle,
+            Dock = DockStyle.Fill,
+            SizeMode = PictureBoxSizeMode.Zoom
+        };
+        Label barcodePreviewStatus = new()
+        {
+            BackColor = Color.White,
+            Dock = DockStyle.Fill,
+            ForeColor = Color.FromArgb(106, 124, 153),
+            Text = "Enter a valid UPC-A or EAN-13 barcode.",
+            TextAlign = ContentAlignment.MiddleCenter
+        };
+        Panel barcodeImagePanel = new()
+        {
+            BackColor = Color.White,
+            Dock = DockStyle.Fill
+        };
+        barcodeImagePanel.Controls.Add(barcodePicture);
+        barcodeImagePanel.Controls.Add(barcodePreviewStatus);
+        barcodePreviewStatus.BringToFront();
+
+        Button copyBarcodeButton = new()
+        {
+            Dock = DockStyle.Fill,
+            Enabled = false,
+            FlatStyle = FlatStyle.Flat,
+            Text = "Copy"
+        };
+        TableLayoutPanel barcodePreviewLayout = new()
+        {
+            ColumnCount = 2,
+            Dock = DockStyle.Fill,
+            Margin = new Padding(0)
+        };
+        barcodePreviewLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+        barcodePreviewLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 62F));
+        barcodePreviewLayout.Controls.Add(barcodeImagePanel, 0, 0);
+        barcodePreviewLayout.Controls.Add(copyBarcodeButton, 1, 0);
+
         TextBox nameInput = new()
         {
             CharacterCasing = CharacterCasing.Upper,
@@ -495,23 +655,62 @@ internal partial class InventoryForm : Form
         buttonPanel.Controls.Add(cancelButton);
 
         AddEditorRow(layout, 0, "Barcode:", barcodeInput);
-        AddEditorRow(layout, 1, "Name:", nameInput);
-        AddEditorRow(layout, 2, "Category:", categoryInput);
-        AddEditorRow(layout, 3, "Price:", priceInput);
-        AddEditorRow(layout, 4, "Image filename:", imageFileNameInput);
+        AddEditorRow(layout, 1, "Barcode lines:", barcodePreviewLayout);
+        AddEditorRow(layout, 2, "Name:", nameInput);
+        AddEditorRow(layout, 3, "Category:", categoryInput);
+        AddEditorRow(layout, 4, "Price:", priceInput);
+        AddEditorRow(layout, 5, "Image filename:", imageFileNameInput);
         if (adding)
         {
-            AddEditorRow(layout, 5, "Stock:", stockInput);
-            AddEditorRow(layout, 6, "Low stock threshold:", thresholdInput);
+            AddEditorRow(layout, 6, "Stock:", stockInput);
+            AddEditorRow(layout, 7, "Low stock threshold:", thresholdInput);
         }
 
-        layout.Controls.Add(errorLabel, 0, fieldCount);
+        layout.Controls.Add(errorLabel, 0, fieldCount + 1);
         layout.SetColumnSpan(errorLabel, 2);
-        layout.Controls.Add(buttonPanel, 0, fieldCount + 1);
+        layout.Controls.Add(buttonPanel, 0, fieldCount + 2);
         layout.SetColumnSpan(buttonPanel, 2);
         dialog.Controls.Add(layout);
         dialog.AcceptButton = saveButton;
         dialog.CancelButton = cancelButton;
+
+        void RefreshBarcodePreview()
+        {
+            Bitmap? nextImage = TryNormalizeRetailBarcode(barcodeInput.Text, out string ean13)
+                ? CreateEan13BarcodeImage(ean13)
+                : null;
+            Image? previousImage = barcodePicture.Image;
+            barcodePicture.Image = nextImage;
+            previousImage?.Dispose();
+            barcodePreviewStatus.Visible = nextImage is null;
+            copyBarcodeButton.Enabled = nextImage is not null;
+        }
+
+        barcodeInput.TextChanged += (_, _) => RefreshBarcodePreview();
+        copyBarcodeButton.Click += (_, _) =>
+        {
+            if (barcodePicture.Image is null)
+            {
+                return;
+            }
+
+            try
+            {
+                using Bitmap imageToCopy = new(barcodePicture.Image);
+                Clipboard.SetImage(imageToCopy);
+            }
+            catch (ExternalException exception)
+            {
+                MessageBox.Show(
+                    dialog,
+                    $"Unable to copy the barcode image.\n\n{exception.Message}",
+                    "Barcode copy failed",
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Error);
+            }
+        };
+        dialog.FormClosed += (_, _) => barcodePicture.Image?.Dispose();
+        RefreshBarcodePreview();
 
         saveButton.Click += (_, _) =>
         {
@@ -599,6 +798,108 @@ internal partial class InventoryForm : Form
         };
         layout.Controls.Add(label, 0, row);
         layout.Controls.Add(editor, 1, row);
+    }
+
+    private static readonly string[] Ean13Parity =
+    [
+        "LLLLLL", "LLGLGG", "LLGGLG", "LLGGGL", "LGLLGG",
+        "LGGLLG", "LGGGLL", "LGLGLG", "LGLGGL", "LGGLGL"
+    ];
+
+    private static readonly string[] Ean13LeftOdd =
+    [
+        "0001101", "0011001", "0010011", "0111101", "0100011",
+        "0110001", "0101111", "0111011", "0110111", "0001011"
+    ];
+
+    private static readonly string[] Ean13LeftEven =
+    [
+        "0100111", "0110011", "0011011", "0100001", "0011101",
+        "0111001", "0000101", "0010001", "0001001", "0010111"
+    ];
+
+    private static readonly string[] Ean13Right =
+    [
+        "1110010", "1100110", "1101100", "1000010", "1011100",
+        "1001110", "1010000", "1000100", "1001000", "1110100"
+    ];
+
+    private static bool TryNormalizeRetailBarcode(string barcode, out string ean13)
+    {
+        string digits = barcode.Trim();
+        if (digits.Length == 12)
+        {
+            digits = $"0{digits}";
+        }
+
+        if (digits.Length != 13 || digits.Any(character => character < '0' || character > '9'))
+        {
+            ean13 = string.Empty;
+            return false;
+        }
+
+        int weightedSum = 0;
+        for (int i = 0; i < 12; i++)
+        {
+            int digit = digits[i] - '0';
+            weightedSum += i % 2 == 0 ? digit : digit * 3;
+        }
+
+        int checkDigit = (10 - weightedSum % 10) % 10;
+        if (checkDigit != digits[12] - '0')
+        {
+            ean13 = string.Empty;
+            return false;
+        }
+
+        ean13 = digits;
+        return true;
+    }
+
+    private static Bitmap CreateEan13BarcodeImage(string barcode)
+    {
+        string parity = Ean13Parity[barcode[0] - '0'];
+        string pattern = "101";
+        for (int i = 1; i <= 6; i++)
+        {
+            int digit = barcode[i] - '0';
+            pattern += parity[i - 1] == 'L' ? Ean13LeftOdd[digit] : Ean13LeftEven[digit];
+        }
+
+        pattern += "01010";
+        for (int i = 7; i <= 12; i++)
+        {
+            pattern += Ean13Right[barcode[i] - '0'];
+        }
+
+        pattern += "101";
+
+        const int moduleWidth = 2;
+        const int quietZoneModules = 10;
+        const int imageHeight = 56;
+        Bitmap image = new((pattern.Length + quietZoneModules * 2) * moduleWidth, imageHeight);
+        using Graphics graphics = Graphics.FromImage(image);
+        graphics.Clear(Color.White);
+        using Brush barBrush = new SolidBrush(Color.Black);
+        for (int i = 0; i < pattern.Length; i++)
+        {
+            if (pattern[i] != '1')
+            {
+                continue;
+            }
+
+            bool guard = i < 3 || i is >= 45 and < 50 || i >= 92;
+            int top = guard ? 0 : 5;
+            int height = guard ? imageHeight : imageHeight - top;
+            graphics.FillRectangle(
+                barBrush,
+                (quietZoneModules + i) * moduleWidth,
+                top,
+                moduleWidth,
+                height);
+        }
+
+        return image;
     }
 
     private static bool TryParseOptionalNonNegativeInt(string text, int defaultValue, out int value)

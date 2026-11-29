@@ -11,7 +11,8 @@ public partial class Home : Form
     private static readonly Color Ink = Color.FromArgb(32, 42, 62);
 
     private readonly CsvDataStore _store = new();
-    private readonly ApplicationConfig _configuration;
+    private ApplicationConfig _configuration;
+    private readonly string _configPath;
     private string _cashierName;
     private readonly Dictionary<string, int> _cart = new(StringComparer.OrdinalIgnoreCase);
     private readonly List<Image> _productImages = [];
@@ -20,10 +21,11 @@ public partial class Home : Form
     private List<Product> _products = [];
     private string? _selectedCategoryId;
 
-    internal Home(ApplicationConfig configuration, string cashierName)
+    internal Home(ApplicationConfig configuration, string configPath, string cashierName)
     {
         InitializeComponent();
         _configuration = configuration;
+        _configPath = configPath;
         _cashierName = cashierName;
         components ??= new System.ComponentModel.Container();
         _brandLabel.Text = string.IsNullOrWhiteSpace(configuration.StoreName)
@@ -88,12 +90,31 @@ public partial class Home : Form
 
     private void LogOutCashier()
     {
-        string? cashierName = CashierDialog.Prompt(this);
+        string? cashierName = CashierDialog.Prompt(owner: this);
         if (cashierName is null)
         {
             return;
         }
 
+        ApplicationConfig updatedConfiguration = _configuration with { CashierName = cashierName };
+        try
+        {
+            ApplicationConfig.Save(_configPath, updatedConfiguration);
+        }
+        catch (Exception exception) when (
+            exception is IOException or
+            UnauthorizedAccessException or
+            InvalidDataException)
+        {
+            MessageBox.Show(
+                $"Unable to save the cashier name to '{_configPath}'.\n\n{exception.Message}",
+                "Cashier name unavailable",
+                MessageBoxButtons.OK,
+                MessageBoxIcon.Error);
+            return;
+        }
+
+        _configuration = updatedConfiguration;
         _cashierName = cashierName;
         UpdateHeader();
     }
@@ -121,12 +142,12 @@ public partial class Home : Form
 
         _categoryList.Controls.Clear();
         _categoryList.Controls.Add(CreateCategoryButton("▦", "All Items", null));
-        foreach (ProductCategory category in _categories.Take(5))
+        foreach (ProductCategory category in _categories.Take(8))
         {
             _categoryList.Controls.Add(CreateCategoryButton(category.Icon, category.Name, category.Id));
         }
 
-        ProductCategory[] additionalCategories = _categories.Skip(5).ToArray();
+        ProductCategory[] additionalCategories = _categories.Skip(8).ToArray();
         if (additionalCategories.Length == 0)
         {
             return;

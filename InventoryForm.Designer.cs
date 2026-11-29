@@ -29,6 +29,8 @@ partial class InventoryForm
     private System.Windows.Forms.Button _editProductButton = null!;
     private System.Windows.Forms.Button _deleteProductButton = null!;
     private System.Windows.Forms.Button _manageCategoriesButton = null!;
+    private System.Windows.Forms.Button _exportItemsButton = null!;
+    private System.Windows.Forms.Button _importItemsButton = null!;
     private System.Windows.Forms.FlowLayoutPanel _productActionsPanel = null!;
     private System.Windows.Forms.Button _saveThresholdButton = null!;
     private System.Windows.Forms.Label _statusLabel = null!;
@@ -70,6 +72,8 @@ partial class InventoryForm
         _editProductButton = new System.Windows.Forms.Button();
         _deleteProductButton = new System.Windows.Forms.Button();
         _manageCategoriesButton = new System.Windows.Forms.Button();
+        _exportItemsButton = new System.Windows.Forms.Button();
+        _importItemsButton = new System.Windows.Forms.Button();
         _productActionsPanel = new System.Windows.Forms.FlowLayoutPanel();
         _statusLabel = new System.Windows.Forms.Label();
         _rootLayout.SuspendLayout();
@@ -96,7 +100,7 @@ partial class InventoryForm
         _rootLayout.RowStyles.Add(new System.Windows.Forms.RowStyle(System.Windows.Forms.SizeType.Absolute, 68F));
         _rootLayout.RowStyles.Add(new System.Windows.Forms.RowStyle(System.Windows.Forms.SizeType.Absolute, 48F));
         _rootLayout.RowStyles.Add(new System.Windows.Forms.RowStyle(System.Windows.Forms.SizeType.Percent, 100F));
-        _rootLayout.RowStyles.Add(new System.Windows.Forms.RowStyle(System.Windows.Forms.SizeType.Absolute, 104F));
+        _rootLayout.RowStyles.Add(new System.Windows.Forms.RowStyle(System.Windows.Forms.SizeType.Absolute, 134F));
         //
         // _titleLayout
         //
@@ -279,10 +283,26 @@ partial class InventoryForm
         _manageCategoriesButton.Margin = System.Windows.Forms.Padding.Empty;
         _manageCategoriesButton.Size = new System.Drawing.Size(100, 28);
         _manageCategoriesButton.Text = "Categories";
+        _exportItemsButton.BackColor = System.Drawing.Color.FromArgb(110, 120, 136);
+        _exportItemsButton.FlatStyle = System.Windows.Forms.FlatStyle.Flat;
+        _exportItemsButton.Font = new System.Drawing.Font("Segoe UI", 9F, System.Drawing.FontStyle.Bold);
+        _exportItemsButton.ForeColor = System.Drawing.Color.White;
+        _exportItemsButton.Margin = new System.Windows.Forms.Padding(0, 0, 6, 0);
+        _exportItemsButton.Size = new System.Drawing.Size(128, 28);
+        _exportItemsButton.Text = "Export Items ZIP";
+        _importItemsButton.BackColor = System.Drawing.Color.FromArgb(47, 126, 223);
+        _importItemsButton.FlatStyle = System.Windows.Forms.FlatStyle.Flat;
+        _importItemsButton.Font = new System.Drawing.Font("Segoe UI", 9F, System.Drawing.FontStyle.Bold);
+        _importItemsButton.ForeColor = System.Drawing.Color.White;
+        _importItemsButton.Margin = new System.Windows.Forms.Padding(0, 0, 6, 0);
+        _importItemsButton.Size = new System.Drawing.Size(128, 28);
+        _importItemsButton.Text = "Import Items ZIP";
         _productActionsPanel.Controls.Add(_manageCategoriesButton);
         _productActionsPanel.Controls.Add(_deleteProductButton);
         _productActionsPanel.Controls.Add(_editProductButton);
         _productActionsPanel.Controls.Add(_addProductButton);
+        _productActionsPanel.Controls.Add(_exportItemsButton);
+        _productActionsPanel.Controls.Add(_importItemsButton);
         _productActionsPanel.Dock = System.Windows.Forms.DockStyle.Fill;
         _productActionsPanel.FlowDirection = System.Windows.Forms.FlowDirection.RightToLeft;
         _productActionsPanel.WrapContents = true;

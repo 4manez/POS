@@ -1,7 +1,10 @@
 id,name,icon
 drinks,Drinks,🥤
+alcohol,Alcohol,🍺
 snacks,Snacks,🍿
 canned,Canned Goods,🥫
+frozen,Frozen Foods,❄️
+foods,Food,🍽️
 personal-care,Personal Care,🧴
 household,Household,🧹
 other,Other,•••
