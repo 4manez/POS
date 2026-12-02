@@ -1,0 +1,1 @@
+sale_id,sold_at,barcode,product_name,quantity,unit_price,line_total,sale_total,payment_method,cash_received,change,cashier

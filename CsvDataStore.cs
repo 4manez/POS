@@ -156,6 +156,7 @@ internal sealed class CsvDataStore
         {
             string stagedProductsPath = Path.Combine(stagingDirectory, "products.csv");
             string stagedCategoriesPath = Path.Combine(stagingDirectory, "categories.csv");
+            string stagedStocksPath = Path.Combine(stagingDirectory, "stocks.csv");
             string stagedItemsDirectory = Path.Combine(stagingDirectory, "res", "items");
             ZipArchiveEntry? productsEntry = null;
             ZipArchiveEntry? categoriesEntry = null;
@@ -213,7 +214,12 @@ internal sealed class CsvDataStore
                 }
             }
 
-            ValidateImportedCatalog(stagedProductsPath, stagedCategoriesPath);
+            List<string> importedBarcodes = ValidateImportedCatalog(stagedProductsPath, stagedCategoriesPath);
+            Dictionary<string, int> existingStock = ReadExistingStockCounts();
+            File.WriteAllText(
+                stagedStocksPath,
+                SerializeImportedStocks(importedBarcodes, existingStock),
+                new UTF8Encoding(false));
 
             string resourceRoot = Path.Combine(
                 Path.GetDirectoryName(_dataDirectory)
@@ -223,7 +229,8 @@ internal sealed class CsvDataStore
             List<(string SourcePath, string TargetPath)> replacements =
             [
                 (stagedProductsPath, _productsPath),
-                (stagedCategoriesPath, _categoriesPath)
+                (stagedCategoriesPath, _categoriesPath),
+                (stagedStocksPath, _stocksPath)
             ];
             HashSet<string> imageDestinations = new(StringComparer.OrdinalIgnoreCase);
             string[] resourceRoots =
@@ -339,22 +346,13 @@ internal sealed class CsvDataStore
         return fullPath;
     }
 
-    private void ValidateImportedCatalog(string productsPath, string categoriesPath)
+    private static List<string> ValidateImportedCatalog(string productsPath, string categoriesPath)
     {
         List<ProductCategory> categories = ReadImportedCategories(categoriesPath);
         HashSet<string> categoryIds = categories
             .Select(category => category.Id)
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
-        HashSet<string> importedBarcodes = ReadImportedProducts(productsPath, categoryIds);
-        HashSet<string> existingBarcodes = LoadProducts()
-            .Select(product => product.Barcode)
-            .ToHashSet(StringComparer.OrdinalIgnoreCase);
-
-        if (!importedBarcodes.SetEquals(existingBarcodes))
-        {
-            throw new InvalidDataException(
-                "Imported products must have the same barcode set as the existing stock records. stocks.csv is not imported or changed.");
-        }
+        return ReadImportedProducts(productsPath, categoryIds);
     }
 
     private static List<ProductCategory> ReadImportedCategories(string path)
@@ -377,10 +375,11 @@ internal sealed class CsvDataStore
         return categories;
     }
 
-    private static HashSet<string> ReadImportedProducts(string path, IReadOnlySet<string> categoryIds)
+    private static List<string> ReadImportedProducts(string path, IReadOnlySet<string> categoryIds)
     {
         RequireCsvHeaders(path, "barcode", "name", "category_id", "price", "image_filename", "low_stock_threshold");
         HashSet<string> barcodes = new(StringComparer.OrdinalIgnoreCase);
+        List<string> productBarcodes = [];
         foreach (Dictionary<string, string> row in ReadRows(path))
         {
             string barcode = Get(row, "barcode");
@@ -405,9 +404,54 @@ internal sealed class CsvDataStore
             {
                 throw new InvalidDataException($"The imported products.csv contains duplicate barcode '{barcode}'.");
             }
+
+            productBarcodes.Add(barcode);
         }
 
-        return barcodes;
+        return productBarcodes;
+    }
+
+    private Dictionary<string, int> ReadExistingStockCounts()
+    {
+        Dictionary<string, int> stockCounts = new(StringComparer.OrdinalIgnoreCase);
+        if (!File.Exists(_stocksPath))
+        {
+            return stockCounts;
+        }
+
+        foreach (Dictionary<string, string> row in ReadRows(_stocksPath))
+        {
+            string barcode = Get(row, "barcode");
+            if (string.IsNullOrWhiteSpace(barcode))
+            {
+                throw new InvalidDataException("Every stock record must have a barcode in stocks.csv.");
+            }
+
+            if (!int.TryParse(Get(row, "stock"), NumberStyles.Integer, CultureInfo.InvariantCulture, out int stock) ||
+                stock < 0)
+            {
+                throw new InvalidDataException($"The stock record for barcode {barcode} in stocks.csv is invalid.");
+            }
+
+            if (!stockCounts.TryAdd(barcode, stock))
+            {
+                throw new InvalidDataException($"Each product barcode in stocks.csv must be unique (duplicate: {barcode}).");
+            }
+        }
+
+        return stockCounts;
+    }
+
+    private static string SerializeImportedStocks(
+        IEnumerable<string> importedBarcodes,
+        IReadOnlyDictionary<string, int> existingStock)
+    {
+        List<string> rows = [StocksHeader];
+        rows.AddRange(importedBarcodes.Select(barcode => string.Join(",",
+            Escape(barcode),
+            (existingStock.TryGetValue(barcode, out int stock) ? stock : 0)
+                .ToString(CultureInfo.InvariantCulture))));
+        return string.Join(Environment.NewLine, rows) + Environment.NewLine;
     }
 
     private static void RequireCsvHeaders(string path, params string[] requiredHeaders)
@@ -675,10 +719,9 @@ internal sealed class CsvDataStore
         List<Product> products = ReadRows(_productsPath).Select(row =>
         {
             string barcode = Get(row, "barcode");
-            if (!stocksByBarcode.TryGetValue(barcode, out Dictionary<string, string>? stock))
-            {
-                throw new InvalidDataException($"No stock record is registered for product barcode {barcode} in stocks.csv.");
-            }
+            int stockCount = stocksByBarcode.TryGetValue(barcode, out Dictionary<string, string>? stock)
+                ? int.Parse(Get(stock, "stock"), CultureInfo.InvariantCulture)
+                : 0;
 
             return new Product
             {
@@ -686,7 +729,7 @@ internal sealed class CsvDataStore
                 Name = Get(row, "name"),
                 CategoryId = Get(row, "category_id"),
                 Price = decimal.Parse(Get(row, "price"), CultureInfo.InvariantCulture),
-                Stock = int.Parse(Get(stock, "stock"), CultureInfo.InvariantCulture),
+                Stock = stockCount,
                 ImageFileName = Get(row, "image_filename"),
                 LowStockThreshold = string.IsNullOrWhiteSpace(Get(row, "low_stock_threshold"))
                     ? DefaultLowStockThreshold

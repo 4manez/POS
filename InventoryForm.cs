@@ -312,9 +312,10 @@ internal partial class InventoryForm : Form
 
         DialogResult confirmation = MessageBox.Show(
             this,
-            "This replaces products.csv and categories.csv, and overwrites matching files under res/items.\n\n" +
-            "stocks.csv will not be imported or changed. The imported product barcodes must exactly match the " +
-            "existing stock records.\n\nContinue?",
+            "This replaces products.csv and categories.csv, updates stock records for the imported products, " +
+            "and overwrites matching files under res/items.\n\n" +
+            "Existing stock is retained for matching barcodes; new products start with zero stock. " +
+            "Stock data is not read from the ZIP.\n\nContinue?",
             "Confirm item import",
             MessageBoxButtons.YesNo,
             MessageBoxIcon.Warning);
