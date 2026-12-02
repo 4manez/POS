@@ -12,9 +12,10 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <None Update="application_config" CopyToOutputDirectory="PreserveNewest" />
-    <None Update="Data\*.csv" CopyToOutputDirectory="PreserveNewest" />
-    <None Update="Data\Sales\*.csv" CopyToOutputDirectory="PreserveNewest" />
+    <None Update="application_config" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="Never" />
+    <None Update="Data\**\*" CopyToPublishDirectory="Never" />
+    <None Update="Data\*.csv" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="Never" />
+    <None Update="Data\Sales\*.csv" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="Never" />
     <None Update="res\**\*" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
